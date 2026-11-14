@@ -1,0 +1,356 @@
+﻿
+@page "/"
+@rendermode InteractiveServer
+@using System.Net.Http.Json
+@inject IHttpClientFactory HttpClientFactory
+
+<PageTitle>ClinicQueue - Đặt lịch khám</PageTitle>
+
+<div class="container mt-5">
+    <div class="text-center mb-5">
+        <h1 class="display-5 fw-bold">ClinicQueue</h1>
+        <p class="lead">Hệ thống đặt lịch khám và quản lý hàng đợi</p>
+    </div>
+
+    <div class="card shadow-sm p-4">
+        <h3>Chọn bác sĩ</h3>
+
+        @if (isLoadingDoctors)
+        {
+            <p>Đang tải danh sách bác sĩ...</p>
+        }
+        else if (!string.IsNullOrEmpty(errorMessage))
+        {
+            <p class="text-danger">@errorMessage</p>
+        }
+        else
+        {
+            <select class="form-select mb-4"
+                    value="@selectedDoctorId"
+                    @onchange="OnDoctorChanged">
+                <option value="0">-- Chọn bác sĩ --</option>
+                @foreach (var doctor in doctors)
+                {
+                    <option value="@doctor.Id">
+                        @doctor.Name - @doctor.Specialty
+                    </option>
+                }
+            </select>
+        }
+
+        @if (selectedDoctorId > 0)
+        {
+            <h4>Lịch khám còn trống</h4>
+
+            @if (isLoadingSlots)
+            {
+                <p>Đang tải lịch khám...</p>
+            }
+            else if (!string.IsNullOrEmpty(slotError))
+            {
+                <p class="text-danger">@slotError</p>
+            }
+            else if (slots.Count == 0)
+            {
+                <p>Không có lịch khám.</p>
+            }
+            else
+            {
+                <div class="list-group mb-4">
+                    @foreach (var slot in slots)
+                    {
+                        <label class="list-group-item">
+                            <input type="radio"
+                                   name="selectedSlot"
+                                   value="@slot.Id"
+                                   checked="@(selectedSlotId == slot.Id)"
+                                   @onchange="@(() => selectedSlotId = slot.Id)"
+                                   disabled="@(slot.Capacity <= slot.BookedCount)" />
+
+                            <strong class="ms-2">@slot.Date</strong>
+                            <p class="mb-1">
+                                @slot.StartTime - @slot.EndTime
+                            </p>
+                            <small>
+                                Còn @(slot.Capacity - slot.BookedCount) chỗ
+                            </small>
+                        </label>
+                    }
+                </div>
+            }
+
+            <hr />
+
+            <h4>Thông tin bệnh nhân</h4>
+
+            <div class="mb-3">
+                <label class="form-label">Họ và tên</label>
+                <input class="form-control"
+                       @bind="patientName"
+                       placeholder="Nhập họ và tên" />
+            </div>
+
+            <div class="mb-3">
+                <label class="form-label">Số điện thoại</label>
+                <input class="form-control"
+                       @bind="phone"
+                       placeholder="Nhập số điện thoại" />
+            </div>
+
+            <button class="btn btn-primary"
+                    @onclick="BookAppointment"
+                    disabled="@isBooking">
+                @(isBooking ? "Đang xử lý..." : "Đặt lịch khám")
+            </button>
+
+            @if (!string.IsNullOrEmpty(bookingMessage))
+{
+    <div class="alert @(bookingSuccess ? "alert-success" : "alert-danger") mt-3">
+        @bookingMessage
+    </div>
+}
+
+@if (bookedAppointment != null)
+{
+    <div class="card mt-3 p-3">
+        <h4>Thông tin lịch khám</h4>
+        <p>Mã lịch khám: @bookedAppointment.Id</p>
+        <p>Trạng thái: @bookedAppointment.Status</p>
+
+        <button class="btn btn-danger"
+                @onclick="CancelAppointment"
+                disabled="@isCancelling">
+            @(isCancelling ? "Đang hủy..." : "Hủy lịch khám")
+        </button>
+    </div>
+}
+        }
+    </div>
+</div>
+
+@code {
+    private bool isCancelling;
+    private async Task CancelAppointment()
+{
+    if (appointmentId <= 0)
+        return;
+
+    isCancelling = true;
+
+    try
+    {
+        var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+
+        var response = await client.DeleteAsync(
+            $"appointments/{appointmentId}");
+
+        if (response.IsSuccessStatusCode)
+        {
+            bookedAppointment!.Status = "Cancelled";
+            bookingMessage = "Hủy lịch khám thành công.";
+            bookingSuccess = true;
+        }
+        else
+        {
+            bookingMessage =
+                $"Hủy lịch thất bại. Mã lỗi: {(int)response.StatusCode}";
+            bookingSuccess = false;
+        }
+    }
+    catch (Exception ex)
+    {
+        bookingMessage = $"Không thể kết nối API: {ex.Message}";
+        bookingSuccess = false;
+    }
+    finally
+    {
+        isCancelling = false;
+    }
+}
+    private List<Doctor> doctors = new();
+    private List<DoctorSlot> slots = new();
+
+    private int selectedDoctorId;
+    private int selectedSlotId;
+    private int appointmentId;
+    private AppointmentResult? bookedAppointment;
+
+    private string patientName = "";
+    private string phone = "";
+
+    private bool isLoadingDoctors = true;
+    private bool isLoadingSlots;
+    private bool isBooking;
+    private bool bookingSuccess;
+
+    private string? errorMessage;
+    private string? slotError;
+    private string? bookingMessage;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+
+            doctors = await client.GetFromJsonAsync<List<Doctor>>("doctors")
+                      ?? new List<Doctor>();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Không thể tải bác sĩ: {ex.Message}";
+        }
+        finally
+        {
+            isLoadingDoctors = false;
+        }
+    }
+
+    private async Task OnDoctorChanged(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out selectedDoctorId)
+            || selectedDoctorId <= 0)
+        {
+            selectedDoctorId = 0;
+            selectedSlotId = 0;
+            slots.Clear();
+            return;
+        }
+
+        selectedSlotId = 0;
+        await LoadSlots();
+    }
+
+    private async Task LoadSlots()
+    {
+        isLoadingSlots = true;
+        slotError = null;
+        slots.Clear();
+
+        try
+        {
+            var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+
+            slots = await client.GetFromJsonAsync<List<DoctorSlot>>(
+                $"doctors/{selectedDoctorId}/slots")
+                ?? new List<DoctorSlot>();
+        }
+        catch (Exception ex)
+        {
+            slotError = $"Không thể tải lịch khám: {ex.Message}";
+        }
+        finally
+        {
+            isLoadingSlots = false;
+        }
+    }
+
+    private async Task BookAppointment()
+    {
+        bookingMessage = null;
+
+        if (string.IsNullOrWhiteSpace(patientName)
+            || string.IsNullOrWhiteSpace(phone))
+        {
+            bookingMessage = "Vui lòng nhập họ tên và số điện thoại.";
+            bookingSuccess = false;
+            return;
+        }
+
+        if (selectedSlotId <= 0)
+        {
+            bookingMessage = "Vui lòng chọn khung giờ khám.";
+            bookingSuccess = false;
+            return;
+        }
+
+        isBooking = true;
+
+        try
+        {
+            var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+
+            var request = new CreateAppointmentRequest
+            {
+                PatientName = patientName,
+                Phone = phone,
+                DoctorId = selectedDoctorId,
+                SlotId = selectedSlotId
+            };
+
+            var response = await client.PostAsJsonAsync(
+                "appointments", request);
+
+            if (response.IsSuccessStatusCode)
+            {
+                var result = await response.Content
+    .ReadFromJsonAsync<AppointmentResult>();
+
+if (result != null)
+{
+    appointmentId = result.Id;
+    bookedAppointment = new AppointmentResult
+    {
+        Id = result.Id,
+        Status = "Pending"
+    };
+}
+
+bookingSuccess = true;
+bookingMessage =
+    $"Đặt lịch thành công! Mã lịch khám: {result?.Id}";
+
+                patientName = "";
+                phone = "";
+                selectedSlotId = 0;
+            }
+            else
+            {
+                bookingSuccess = false;
+                bookingMessage =
+                    $"Đặt lịch thất bại. Mã lỗi: {(int)response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            bookingSuccess = false;
+            bookingMessage = $"Không thể kết nối API: {ex.Message}";
+        }
+        finally
+        {
+            isBooking = false;
+        }
+    }
+
+    private sealed class Doctor
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = "";
+        public string Specialty { get; set; } = "";
+    }
+
+    private sealed class DoctorSlot
+    {
+        public int Id { get; set; }
+        public int DoctorId { get; set; }
+        public string Date { get; set; } = "";
+        public string StartTime { get; set; } = "";
+        public string EndTime { get; set; } = "";
+        public int Capacity { get; set; }
+        public int BookedCount { get; set; }
+    }
+
+    private sealed class CreateAppointmentRequest
+    {
+        public string PatientName { get; set; } = "";
+        public string Phone { get; set; } = "";
+        public int DoctorId { get; set; }
+        public int SlotId { get; set; }
+    }
+
+    private sealed class AppointmentResult
+{
+    public int Id { get; set; }
+    public string Status { get; set; } = "";
+}
+}
