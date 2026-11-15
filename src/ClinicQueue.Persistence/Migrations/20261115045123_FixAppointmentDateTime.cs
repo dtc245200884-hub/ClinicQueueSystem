@@ -19,15 +19,6 @@ namespace ClinicQueue.Persistence.Migrations
                 oldClrType: typeof(DateTime),
                 oldType: "timestamp with time zone");
 
-            migrationBuilder.AlterColumn<string>(
-                name: "PatientName",
-                table: "Appointments",
-                type: "text",
-                nullable: false,
-                oldClrType: typeof(string),
-                oldType: "character varying(150)",
-                oldMaxLength: 150);
-
             migrationBuilder.AlterColumn<DateTime>(
                 name: "EndTime",
                 table: "Appointments",
@@ -55,15 +46,6 @@ namespace ClinicQueue.Persistence.Migrations
                 nullable: false,
                 oldClrType: typeof(DateTime),
                 oldType: "timestamp without time zone");
-
-            migrationBuilder.AlterColumn<string>(
-                name: "PatientName",
-                table: "Appointments",
-                type: "character varying(150)",
-                maxLength: 150,
-                nullable: false,
-                oldClrType: typeof(string),
-                oldType: "text");
 
             migrationBuilder.AlterColumn<DateTime>(
                 name: "EndTime",

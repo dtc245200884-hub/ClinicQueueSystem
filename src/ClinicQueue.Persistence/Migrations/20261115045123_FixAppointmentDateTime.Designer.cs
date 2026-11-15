@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ClinicQueue.Persistence.Migrations
 {
     [DbContext(typeof(ClinicQueueDbContext))]
-    [Migration("20261114171604_FixAppointmentDateTime")]
+    [Migration("20261115045123_FixAppointmentDateTime")]
     partial class FixAppointmentDateTime
     {
         /// <inheritdoc />
@@ -44,7 +44,8 @@ namespace ClinicQueue.Persistence.Migrations
 
                     b.Property<string>("PatientName")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
 
                     b.Property<string>("Phone")
                         .IsRequired()

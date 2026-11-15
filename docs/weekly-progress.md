@@ -178,3 +178,28 @@ Trạng thái: Chưa thực hiện.
 Kế hoạch 9 tuần được xây dựng nhằm chia dự án ClinicQueueSystem thành các giai đoạn rõ ràng, từ phân tích yêu cầu, xây dựng API, xử lý bất đồng bộ, cập nhật thời gian thực đến triển khai Docker và kiểm thử tổng thể.
 
 Tiến độ sẽ được cập nhật thường xuyên theo kết quả thực hiện thực tế.
+## Tuần 2 – Xây dựng RESTful API và Client
+
+### Công việc đã thực hiện
+- Xây dựng Appointment.API bằng ASP.NET Core Minimal API trên .NET 10.
+- Xây dựng Patient.Client bằng Blazor Web App.
+- Cấu hình HttpClient để Blazor gọi Appointment API.
+- Tích hợp PostgreSQL bằng Entity Framework Core.
+- Tạo migration và bảng Appointments.
+- Kiểm thử các API:
+  - GET /doctors
+  - GET /doctors/{id}/slots
+  - POST /appointments
+  - GET /appointments/{id}
+  - DELETE /appointments/{id}
+  - GET /queues/{doctorId}
+- Kiểm thử đặt lịch và hủy lịch trên giao diện Blazor.
+- Xác minh dữ liệu được lưu và cập nhật trong PostgreSQL.
+- Kiểm thử dữ liệu không hợp lệ, API trả về 400 Bad Request.
+
+### Kết quả
+Các API cơ bản và luồng tương tác giữa Blazor Client,
+Appointment API và PostgreSQL đã được chạy thử thành công.
+
+### Trạng thái
+Hoàn thành phần công việc Tuần 2 đã triển khai và kiểm thử.
