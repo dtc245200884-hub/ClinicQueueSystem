@@ -1,6 +1,8 @@
 ﻿
 @page "/"
 @rendermode InteractiveServer
+@implements IAsyncDisposable
+@using Microsoft.AspNetCore.SignalR.Client
 @using System.Net.Http.Json
 @inject IHttpClientFactory HttpClientFactory
 
@@ -40,6 +42,37 @@
 
         @if (selectedDoctorId > 0)
         {
+            <div class="card p-3 mb-4">
+                <h4>Trạng thái hàng đợi</h4>
+
+                <p>
+                    Kết nối SignalR:
+                    <strong>@queueConnectionStatus</strong>
+                </p>
+
+                @if (queueInfo != null)
+                {
+                    <p>
+                        Số thứ tự đang phục vụ:
+                        <strong>@queueInfo.CurrentServingNumber</strong>
+                    </p>
+
+                    <p>
+                        Số bệnh nhân đang chờ:
+                        <strong>@queueInfo.WaitingCount</strong>
+                    </p>
+
+                    <p>
+                        Trạng thái:
+                        <strong>@queueInfo.Status</strong>
+                    </p>
+                }
+                else
+                {
+                    <p>Chưa có thông tin hàng đợi.</p>
+                }
+            </div>
+
             <h4>Lịch khám còn trống</h4>
 
             @if (isLoadingSlots)
@@ -68,9 +101,11 @@
                                    disabled="@(slot.Capacity <= slot.BookedCount)" />
 
                             <strong class="ms-2">@slot.Date</strong>
+
                             <p class="mb-1">
                                 @slot.StartTime - @slot.EndTime
                             </p>
+
                             <small>
                                 Còn @(slot.Capacity - slot.BookedCount) chỗ
                             </small>
@@ -104,75 +139,46 @@
             </button>
 
             @if (!string.IsNullOrEmpty(bookingMessage))
-{
-    <div class="alert @(bookingSuccess ? "alert-success" : "alert-danger") mt-3">
-        @bookingMessage
-    </div>
-}
+            {
+                <div class="alert @(bookingSuccess ? "alert-success" : "alert-danger") mt-3">
+                    @bookingMessage
+                </div>
+            }
 
-@if (bookedAppointment != null)
-{
-    <div class="card mt-3 p-3">
-        <h4>Thông tin lịch khám</h4>
-        <p>Mã lịch khám: @bookedAppointment.Id</p>
-        <p>Trạng thái: @bookedAppointment.Status</p>
+            @if (bookedAppointment != null)
+            {
+                <div class="card mt-3 p-3">
+                    <h4>Thông tin lịch khám</h4>
 
-        <button class="btn btn-danger"
-                @onclick="CancelAppointment"
-                disabled="@isCancelling">
-            @(isCancelling ? "Đang hủy..." : "Hủy lịch khám")
-        </button>
-    </div>
-}
+                    <p>Mã lịch khám: @bookedAppointment.Id</p>
+                    <p>Trạng thái: @bookedAppointment.Status</p>
+
+                    <button class="btn btn-danger"
+                            @onclick="CancelAppointment"
+                            disabled="@isCancelling">
+                        @(isCancelling ? "Đang hủy..." : "Hủy lịch khám")
+                    </button>
+                </div>
+            }
         }
     </div>
 </div>
 
 @code {
-    private bool isCancelling;
-    private async Task CancelAppointment()
-{
-    if (appointmentId <= 0)
-        return;
+    private HubConnection? queueConnection;
 
-    isCancelling = true;
+    private string queueConnectionStatus = "Chưa kết nối";
+    private QueueStatusResult? queueInfo;
 
-    try
-    {
-        var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+    private int watchedDoctorId;
 
-        var response = await client.DeleteAsync(
-            $"appointments/{appointmentId}");
-
-        if (response.IsSuccessStatusCode)
-        {
-            bookedAppointment!.Status = "Cancelled";
-            bookingMessage = "Hủy lịch khám thành công.";
-            bookingSuccess = true;
-        }
-        else
-        {
-            bookingMessage =
-                $"Hủy lịch thất bại. Mã lỗi: {(int)response.StatusCode}";
-            bookingSuccess = false;
-        }
-    }
-    catch (Exception ex)
-    {
-        bookingMessage = $"Không thể kết nối API: {ex.Message}";
-        bookingSuccess = false;
-    }
-    finally
-    {
-        isCancelling = false;
-    }
-}
     private List<Doctor> doctors = new();
     private List<DoctorSlot> slots = new();
 
     private int selectedDoctorId;
     private int selectedSlotId;
     private int appointmentId;
+
     private AppointmentResult? bookedAppointment;
 
     private string patientName = "";
@@ -181,6 +187,7 @@
     private bool isLoadingDoctors = true;
     private bool isLoadingSlots;
     private bool isBooking;
+    private bool isCancelling;
     private bool bookingSuccess;
 
     private string? errorMessage;
@@ -208,17 +215,33 @@
 
     private async Task OnDoctorChanged(ChangeEventArgs e)
     {
-        if (!int.TryParse(e.Value?.ToString(), out selectedDoctorId)
-            || selectedDoctorId <= 0)
+        if (!int.TryParse(e.Value?.ToString(), out var doctorId)
+            || doctorId <= 0)
         {
+            if (queueConnection != null &&
+                queueConnection.State == HubConnectionState.Connected &&
+                watchedDoctorId > 0)
+            {
+                await queueConnection.InvokeAsync(
+                    "StopWatchingQueue", watchedDoctorId);
+            }
+
             selectedDoctorId = 0;
             selectedSlotId = 0;
+            watchedDoctorId = 0;
+
             slots.Clear();
+            queueInfo = null;
+
             return;
         }
 
+        selectedDoctorId = doctorId;
         selectedSlotId = 0;
+        queueInfo = null;
+
         await LoadSlots();
+        await WatchSelectedDoctorQueueAsync();
     }
 
     private async Task LoadSlots()
@@ -242,6 +265,100 @@
         finally
         {
             isLoadingSlots = false;
+        }
+    }
+
+    private async Task WatchSelectedDoctorQueueAsync()
+    {
+        try
+        {
+            if (queueConnection == null)
+            {
+                queueConnection = new HubConnectionBuilder()
+                    .WithUrl("http://localhost:5212/hubs/queue")
+                    .WithAutomaticReconnect()
+                    .Build();
+
+                // Đăng ký nhận sự kiện cập nhật hàng đợi
+                queueConnection.On<QueueStatusResult>(
+                    "QueueStatusChanged",
+                    async status =>
+                    {
+                        Console.WriteLine(
+                            $"[SignalR RECEIVED] DoctorId={status.DoctorId}, " +
+                            $"WaitingCount={status.WaitingCount}");
+
+                        if (status.DoctorId == selectedDoctorId)
+                        {
+                            queueInfo = status;
+
+                            await InvokeAsync(StateHasChanged);
+                        }
+                    });
+
+                // Khi mất kết nối
+                queueConnection.Reconnecting += error =>
+                {
+                    queueConnectionStatus = "Đang kết nối lại...";
+                    return InvokeAsync(StateHasChanged);
+                };
+
+                // Khi kết nối lại thành công
+                queueConnection.Reconnected += async connectionId =>
+                {
+                    queueConnectionStatus = "Đã kết nối";
+
+                    if (selectedDoctorId > 0)
+                    {
+                        await queueConnection.InvokeAsync(
+                            "WatchQueue", selectedDoctorId);
+
+                        watchedDoctorId = selectedDoctorId;
+                    }
+
+                    await InvokeAsync(StateHasChanged);
+                };
+
+                // Khi kết nối bị đóng
+                queueConnection.Closed += error =>
+                {
+                    queueConnectionStatus = "Đã ngắt kết nối";
+                    return InvokeAsync(StateHasChanged);
+                };
+            }
+
+            if (queueConnection.State == HubConnectionState.Disconnected)
+            {
+                queueConnectionStatus = "Đang kết nối...";
+
+                await queueConnection.StartAsync();
+            }
+
+            // Rời nhóm bác sĩ cũ
+            if (watchedDoctorId > 0 &&
+                watchedDoctorId != selectedDoctorId)
+            {
+                await queueConnection.InvokeAsync(
+                    "StopWatchingQueue", watchedDoctorId);
+            }
+
+            // Tham gia nhóm bác sĩ mới
+            await queueConnection.InvokeAsync(
+                "WatchQueue", selectedDoctorId);
+
+            watchedDoctorId = selectedDoctorId;
+
+            queueConnectionStatus = "Đã kết nối";
+
+            // Lấy trạng thái hàng đợi ban đầu
+            var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+
+            queueInfo = await client.GetFromJsonAsync<QueueStatusResult>(
+                $"queues/{selectedDoctorId}");
+        }
+        catch (Exception ex)
+        {
+            queueConnectionStatus = $"Lỗi kết nối: {ex.Message}";
         }
     }
 
@@ -284,29 +401,34 @@
             if (response.IsSuccessStatusCode)
             {
                 var result = await response.Content
-    .ReadFromJsonAsync<AppointmentResult>();
+                    .ReadFromJsonAsync<AppointmentResult>();
 
-if (result != null)
-{
-    appointmentId = result.Id;
-    bookedAppointment = new AppointmentResult
-    {
-        Id = result.Id,
-        Status = "Pending"
-    };
-}
+                if (result != null)
+                {
+                    appointmentId = result.Id;
 
-bookingSuccess = true;
-bookingMessage =
-    $"Đặt lịch thành công! Mã lịch khám: {result?.Id}";
+                    bookedAppointment = new AppointmentResult
+                    {
+                        Id = result.Id,
+                        Status = result.Status
+                    };
+                }
+
+                bookingSuccess = true;
+
+                bookingMessage =
+                    $"Đặt lịch thành công! Mã lịch khám: {result?.Id}";
 
                 patientName = "";
                 phone = "";
                 selectedSlotId = 0;
+
+                await LoadSlots();
             }
             else
             {
                 bookingSuccess = false;
+
                 bookingMessage =
                     $"Đặt lịch thất bại. Mã lỗi: {(int)response.StatusCode}";
             }
@@ -322,6 +444,66 @@ bookingMessage =
         }
     }
 
+    private async Task CancelAppointment()
+    {
+        if (appointmentId <= 0)
+            return;
+
+        isCancelling = true;
+
+        try
+        {
+            var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
+
+            var response = await client.DeleteAsync(
+                $"appointments/{appointmentId}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                bookedAppointment!.Status = "Cancelled";
+
+                bookingMessage = "Hủy lịch khám thành công.";
+                bookingSuccess = true;
+
+                await LoadSlots();
+            }
+            else
+            {
+                bookingMessage =
+                    $"Hủy lịch thất bại. Mã lỗi: {(int)response.StatusCode}";
+
+                bookingSuccess = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            bookingMessage = $"Không thể kết nối API: {ex.Message}";
+            bookingSuccess = false;
+        }
+        finally
+        {
+            isCancelling = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (queueConnection != null)
+        {
+            await queueConnection.DisposeAsync();
+        }
+    }
+
+    // DTO hàng đợi
+    private sealed class QueueStatusResult
+    {
+        public int DoctorId { get; set; }
+        public int CurrentServingNumber { get; set; }
+        public int WaitingCount { get; set; }
+        public string Status { get; set; } = "";
+    }
+
+    // DTO bác sĩ
     private sealed class Doctor
     {
         public int Id { get; set; }
@@ -329,6 +511,7 @@ bookingMessage =
         public string Specialty { get; set; } = "";
     }
 
+    // DTO khung giờ
     private sealed class DoctorSlot
     {
         public int Id { get; set; }
@@ -340,6 +523,7 @@ bookingMessage =
         public int BookedCount { get; set; }
     }
 
+    // DTO tạo lịch khám
     private sealed class CreateAppointmentRequest
     {
         public string PatientName { get; set; } = "";
@@ -348,9 +532,10 @@ bookingMessage =
         public int SlotId { get; set; }
     }
 
+    // DTO kết quả lịch khám
     private sealed class AppointmentResult
-{
-    public int Id { get; set; }
-    public string Status { get; set; } = "";
-}
+    {
+        public int Id { get; set; }
+        public string Status { get; set; } = "";
+    }
 }
