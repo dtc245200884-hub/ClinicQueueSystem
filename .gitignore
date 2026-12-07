@@ -3,4 +3,6 @@
 **/obj/
 .vs/
 
-..env
+# Local database backups
+backups/
+docker-compose.yml.backup

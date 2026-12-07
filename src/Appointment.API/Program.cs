@@ -1,40 +1,42 @@
 
 using Appointment.API.Hubs;
+using Appointment.API.Services;
 using ClinicQueue.Persistence;
+using ClinicQueue.Persistence.Entities;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ===============================
-// 1. CẤU HÌNH DATABASE
-// ===============================
-
+// 1. DATABASE
 var connectionString = builder.Configuration
     .GetConnectionString("ClinicQueueDb");
+
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException(
+        "Chưa cấu hình ConnectionStrings:ClinicQueueDb.");
+}
 
 builder.Services.AddDbContext<ClinicQueueDbContext>(options =>
     options.UseNpgsql(connectionString));
 
-// ===============================
-// 2. CẤU HÌNH SIGNALR
-// ===============================
-
+// 2. SIGNALR VÀ RABBITMQ
 builder.Services.AddSignalR();
+builder.Services.AddScoped<QueueRequestPublisher>();
 
 var app = builder.Build();
 
-// ===============================
-// 3. HÀM LẤY TRẠNG THÁI HÀNG ĐỢI
-// ===============================
+// Ngày khám hiện tại của dữ liệu cũ.
+// Giữ nguyên để không làm thay đổi hành vi hiện tại.
+var appointmentDate = new DateTime(2026, 11, 16);
+var nextDate = appointmentDate.AddDays(1);
 
+// 3. HÀM LẤY TRẠNG THÁI HÀNG ĐỢI
 async Task<QueueStatus> GetQueueStatusAsync(
     int doctorId,
     ClinicQueueDbContext db)
 {
-    var appointmentDate = new DateTime(2026, 11, 16);
-    var nextDate = appointmentDate.AddDays(1);
-
     var waitingCount = await db.Appointments.CountAsync(a =>
         a.DoctorId == doctorId
         && a.AppointmentDate >= appointmentDate
@@ -50,40 +52,35 @@ async Task<QueueStatus> GetQueueStatusAsync(
     );
 }
 
-// ===============================
-// 4. API KIỂM TRA HOẠT ĐỘNG
-// ===============================
-
+// 4. KIỂM TRA API
 app.MapGet("/", () =>
-{
-    return Results.Ok("ClinicQueue Appointment API is running");
-});
+    Results.Ok("ClinicQueue Appointment API is running"));
 
-// ===============================
-// 5. LẤY DANH SÁCH BÁC SĨ
-// ===============================
-
-app.MapGet("/doctors", () =>
+// 5. LẤY DANH SÁCH BÁC SĨ TỪ DATABASE
+app.MapGet("/doctors", async (ClinicQueueDbContext db) =>
 {
-    var doctors = new[]
-    {
-        new Doctor(1, "Nguyễn Văn A", "Tim mạch"),
-        new Doctor(2, "Trần Thị B", "Nội khoa"),
-        new Doctor(3, "Lê Văn C", "Nhi khoa")
-    };
+    var doctors = await db.Doctors
+        .AsNoTracking()
+        .Include(d => d.Specialty)
+        .OrderBy(d => d.Id)
+        .Select(d => new Doctor(
+            d.Id,
+            d.FullName,
+            d.Specialty.Name))
+        .ToListAsync();
 
     return Results.Ok(doctors);
 });
 
-// ===============================
-// 6. LẤY KHUNG GIỜ KHÁM CỦA BÁC SĨ
-// ===============================
-
+// 6. LẤY KHUNG GIỜ KHÁM TỪ DATABASE
 app.MapGet("/doctors/{id:int}/slots", async Task<IResult> (
     int id,
     ClinicQueueDbContext db) =>
 {
-    if (id < 1 || id > 3)
+    var doctorExists = await db.Doctors
+        .AnyAsync(d => d.Id == id);
+
+    if (!doctorExists)
     {
         return Results.NotFound(new
         {
@@ -91,15 +88,10 @@ app.MapGet("/doctors/{id:int}/slots", async Task<IResult> (
         });
     }
 
-    var appointmentDate = new DateTime(2026, 11, 16);
-    var nextDate = appointmentDate.AddDays(1);
-
-    var timeSlots = new[]
-    {
-        (Id: 1, Start: "08:00", End: "09:00"),
-        (Id: 2, Start: "09:00", End: "10:00"),
-        (Id: 3, Start: "14:00", End: "15:00")
-    };
+    var timeSlots = await db.Slots
+        .AsNoTracking()
+        .OrderBy(s => s.Id)
+        .ToListAsync();
 
     var slots = new List<DoctorSlot>();
 
@@ -116,9 +108,9 @@ app.MapGet("/doctors/{id:int}/slots", async Task<IResult> (
             slot.Id,
             id,
             appointmentDate.ToString("yyyy-MM-dd"),
-            slot.Start,
-            slot.End,
-            5,
+            slot.StartTime.ToString("HH:mm"),
+            slot.EndTime.ToString("HH:mm"),
+            slot.Capacity,
             bookedCount
         ));
     }
@@ -126,14 +118,13 @@ app.MapGet("/doctors/{id:int}/slots", async Task<IResult> (
     return Results.Ok(slots);
 });
 
-// ===============================
 // 7. ĐẶT LỊCH KHÁM
-// ===============================
-
 app.MapPost("/appointments", async Task<IResult> (
     CreateAppointmentRequest request,
     ClinicQueueDbContext db,
-    IHubContext<QueueHub> hub) =>
+    IHubContext<QueueHub> hub,
+    QueueRequestPublisher publisher,
+    CancellationToken cancellationToken) =>
 {
     // Kiểm tra thông tin bệnh nhân
     if (string.IsNullOrWhiteSpace(request.PatientName)
@@ -145,8 +136,14 @@ app.MapPost("/appointments", async Task<IResult> (
         });
     }
 
+    var patientName = request.PatientName.Trim();
+    var phone = request.Phone.Trim();
+
     // Kiểm tra bác sĩ
-    if (request.DoctorId < 1 || request.DoctorId > 3)
+    var doctorExists = await db.Doctors
+        .AnyAsync(d => d.Id == request.DoctorId);
+
+    if (!doctorExists)
     {
         return Results.BadRequest(new
         {
@@ -154,8 +151,11 @@ app.MapPost("/appointments", async Task<IResult> (
         });
     }
 
-    // Kiểm tra khung giờ
-    if (request.SlotId < 1 || request.SlotId > 3)
+    // Lấy khung giờ từ database
+    var selectedSlot = await db.Slots
+        .FirstOrDefaultAsync(s => s.Id == request.SlotId);
+
+    if (selectedSlot == null)
     {
         return Results.BadRequest(new
         {
@@ -163,10 +163,7 @@ app.MapPost("/appointments", async Task<IResult> (
         });
     }
 
-    var appointmentDate = new DateTime(2026, 11, 16);
-    var nextDate = appointmentDate.AddDays(1);
-
-    // Đếm số lượt đã đặt trong khung giờ
+    // Đếm số lịch hẹn đang chờ
     var bookedCount = await db.Appointments.CountAsync(a =>
         a.DoctorId == request.DoctorId
         && a.SlotId == request.SlotId
@@ -174,8 +171,8 @@ app.MapPost("/appointments", async Task<IResult> (
         && a.AppointmentDate < nextDate
         && a.Status == "Pending");
 
-    // Kiểm tra sức chứa tối đa
-    if (bookedCount >= 5)
+    // Kiểm tra sức chứa
+    if (bookedCount >= selectedSlot.Capacity)
     {
         return Results.Conflict(new
         {
@@ -183,30 +180,44 @@ app.MapPost("/appointments", async Task<IResult> (
         });
     }
 
-    // Xác định thời gian khám
-    var timeSlots = new[]
+    // Tìm bệnh nhân theo họ tên và số điện thoại
+    var patient = await db.Patients.FirstOrDefaultAsync(p =>
+        p.FullName == patientName
+        && p.Phone == phone);
+
+    await using var transaction =
+        await db.Database.BeginTransactionAsync(cancellationToken);
+
+    // Nếu chưa có bệnh nhân thì tạo mới
+    if (patient == null)
     {
-        (Id: 1, Start: "08:00", End: "09:00"),
-        (Id: 2, Start: "09:00", End: "10:00"),
-        (Id: 3, Start: "14:00", End: "15:00")
-    };
+        patient = new Patient
+        {
+            FullName = patientName,
+            Phone = phone
+        };
 
-    var selectedSlot = timeSlots.First(s =>
-        s.Id == request.SlotId);
-
-    var startTime = appointmentDate.Add(
-        TimeSpan.Parse(selectedSlot.Start));
-
-    var endTime = appointmentDate.Add(
-        TimeSpan.Parse(selectedSlot.End));
+        db.Patients.Add(patient);
+        await db.SaveChangesAsync(cancellationToken);
+    }
 
     // Tạo lịch hẹn
+    var startTime = appointmentDate.Add(
+        selectedSlot.StartTime.ToTimeSpan());
+
+    var endTime = appointmentDate.Add(
+        selectedSlot.EndTime.ToTimeSpan());
+
     var appointment = new AppointmentRecord
     {
-        PatientName = request.PatientName.Trim(),
-        Phone = request.Phone.Trim(),
+        PatientId = patient.Id,
+
+        // Giữ dữ liệu cũ để tương thích với code hiện tại
+        PatientName = patientName,
+        Phone = phone,
+
         DoctorId = request.DoctorId,
-        SlotId = request.SlotId,
+        SlotId = selectedSlot.Id,
         AppointmentDate = appointmentDate,
         StartTime = startTime,
         EndTime = endTime,
@@ -214,32 +225,41 @@ app.MapPost("/appointments", async Task<IResult> (
     };
 
     db.Appointments.Add(appointment);
-    await db.SaveChangesAsync();
 
-    // Cập nhật trạng thái hàng đợi
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+
+    // Gửi yêu cầu cấp số thứ tự vào RabbitMQ
+    await publisher.PublishAsync(
+        appointment.Id,
+        cancellationToken);
+
+    // Cập nhật hàng đợi
     var queueStatus = await GetQueueStatusAsync(
         request.DoctorId,
         db);
 
-    // Gửi thông báo SignalR đến nhóm bác sĩ tương ứng
+    // Gửi thông báo SignalR
     await hub.Clients
         .Group($"queue:doctor:{request.DoctorId}")
-        .SendAsync("QueueStatusChanged", queueStatus);
+        .SendAsync(
+            "QueueStatusChanged",
+            queueStatus,
+            cancellationToken);
 
     return Results.Created(
         $"/appointments/{appointment.Id}",
         appointment);
 });
 
-// ===============================
 // 8. LẤY THÔNG TIN LỊCH HẸN
-// ===============================
-
 app.MapGet("/appointments/{id:int}", async Task<IResult> (
     int id,
     ClinicQueueDbContext db) =>
 {
-    var appointment = await db.Appointments.FindAsync(id);
+    var appointment = await db.Appointments
+        .AsNoTracking()
+        .FirstOrDefaultAsync(a => a.Id == id);
 
     if (appointment == null)
     {
@@ -252,16 +272,14 @@ app.MapGet("/appointments/{id:int}", async Task<IResult> (
     return Results.Ok(appointment);
 });
 
-// ===============================
 // 9. HỦY LỊCH HẸN
-// ===============================
-
 app.MapDelete("/appointments/{id:int}", async Task<IResult> (
     int id,
     ClinicQueueDbContext db,
     IHubContext<QueueHub> hub) =>
 {
-    var appointment = await db.Appointments.FindAsync(id);
+    var appointment = await db.Appointments
+        .FirstOrDefaultAsync(a => a.Id == id);
 
     if (appointment == null)
     {
@@ -283,7 +301,6 @@ app.MapDelete("/appointments/{id:int}", async Task<IResult> (
 
     await db.SaveChangesAsync();
 
-    // Cập nhật hàng đợi sau khi hủy
     var queueStatus = await GetQueueStatusAsync(
         appointment.DoctorId,
         db);
@@ -295,15 +312,15 @@ app.MapDelete("/appointments/{id:int}", async Task<IResult> (
     return Results.NoContent();
 });
 
-// ===============================
 // 10. LẤY TRẠNG THÁI HÀNG ĐỢI
-// ===============================
-
 app.MapGet("/queues/{doctorId:int}", async Task<IResult> (
     int doctorId,
     ClinicQueueDbContext db) =>
 {
-    if (doctorId < 1 || doctorId > 3)
+    var doctorExists = await db.Doctors
+        .AnyAsync(d => d.Id == doctorId);
+
+    if (!doctorExists)
     {
         return Results.NotFound(new
         {
@@ -318,10 +335,7 @@ app.MapGet("/queues/{doctorId:int}", async Task<IResult> (
     return Results.Ok(queueStatus);
 });
 
-// ===============================
-// 11. KIỂM TRA KẾT NỐI DATABASE
-// ===============================
-
+// 11. KIỂM TRA DATABASE
 app.MapGet("/db-check", async (ClinicQueueDbContext db) =>
 {
     var connected = await db.Database.CanConnectAsync();
@@ -332,22 +346,13 @@ app.MapGet("/db-check", async (ClinicQueueDbContext db) =>
     });
 });
 
-// ===============================
-// 12. ĐĂNG KÝ SIGNALR HUB
-// ===============================
-
+// 12. SIGNALR HUB
 app.MapHub<QueueHub>("/hubs/queue");
 
-// ===============================
 // 13. KHỞI CHẠY API
-// ===============================
-
 app.Run();
 
-// ===============================
-// 14. CÁC DTO
-// ===============================
-
+// 14. DTO
 record Doctor(
     int Id,
     string Name,

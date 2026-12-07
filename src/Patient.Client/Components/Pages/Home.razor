@@ -233,6 +233,11 @@
             slots.Clear();
             queueInfo = null;
 
+            if (queueConnection?.State == HubConnectionState.Connected)
+                queueConnectionStatus = "Đã kết nối - Chưa chọn bác sĩ";
+            else
+                queueConnectionStatus = "Chưa kết nối";
+
             return;
         }
 
@@ -275,11 +280,10 @@
             if (queueConnection == null)
             {
                 queueConnection = new HubConnectionBuilder()
-                    .WithUrl("http://localhost:5212/hubs/queue")
+                    .WithUrl("http://localhost:5220/hubs/queue")
                     .WithAutomaticReconnect()
                     .Build();
 
-                // Đăng ký nhận sự kiện cập nhật hàng đợi
                 queueConnection.On<QueueStatusResult>(
                     "QueueStatusChanged",
                     async status =>
@@ -291,38 +295,51 @@
                         if (status.DoctorId == selectedDoctorId)
                         {
                             queueInfo = status;
-
                             await InvokeAsync(StateHasChanged);
                         }
                     });
 
-                // Khi mất kết nối
                 queueConnection.Reconnecting += error =>
                 {
                     queueConnectionStatus = "Đang kết nối lại...";
                     return InvokeAsync(StateHasChanged);
                 };
 
-                // Khi kết nối lại thành công
                 queueConnection.Reconnected += async connectionId =>
                 {
-                    queueConnectionStatus = "Đã kết nối";
-
-                    if (selectedDoctorId > 0)
+                    try
                     {
-                        await queueConnection.InvokeAsync(
-                            "WatchQueue", selectedDoctorId);
+                        if (selectedDoctorId > 0)
+                        {
+                            await queueConnection.InvokeAsync(
+                                "WatchQueue", selectedDoctorId);
 
-                        watchedDoctorId = selectedDoctorId;
+                            watchedDoctorId = selectedDoctorId;
+                        }
+
+                        queueConnectionStatus = "Đã kết nối";
+
+                        Console.WriteLine(
+                            "[SignalR] Đã kết nối lại thành công.");
+
+                        await InvokeAsync(StateHasChanged);
                     }
+                    catch (Exception ex)
+                    {
+                        queueConnectionStatus =
+                            $"Lỗi kết nối lại: {ex.Message}";
 
-                    await InvokeAsync(StateHasChanged);
+                        await InvokeAsync(StateHasChanged);
+                    }
                 };
 
-                // Khi kết nối bị đóng
                 queueConnection.Closed += error =>
                 {
                     queueConnectionStatus = "Đã ngắt kết nối";
+
+                    Console.WriteLine(
+                        $"[SignalR CLOSED] {error?.Message}");
+
                     return InvokeAsync(StateHasChanged);
                 };
             }
@@ -330,11 +347,23 @@
             if (queueConnection.State == HubConnectionState.Disconnected)
             {
                 queueConnectionStatus = "Đang kết nối...";
+                await InvokeAsync(StateHasChanged);
 
                 await queueConnection.StartAsync();
+
+                Console.WriteLine(
+                    "[SignalR] StartAsync thành công.");
             }
 
-            // Rời nhóm bác sĩ cũ
+            if (queueConnection.State != HubConnectionState.Connected)
+            {
+                queueConnectionStatus =
+                    $"Trạng thái kết nối: {queueConnection.State}";
+
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+
             if (watchedDoctorId > 0 &&
                 watchedDoctorId != selectedDoctorId)
             {
@@ -342,23 +371,38 @@
                     "StopWatchingQueue", watchedDoctorId);
             }
 
-            // Tham gia nhóm bác sĩ mới
             await queueConnection.InvokeAsync(
                 "WatchQueue", selectedDoctorId);
 
             watchedDoctorId = selectedDoctorId;
 
-            queueConnectionStatus = "Đã kết nối";
+            queueConnectionStatus =
+                queueConnection.State == HubConnectionState.Connected
+                ? "Đã kết nối"
+                : $"Trạng thái: {queueConnection.State}";
 
-            // Lấy trạng thái hàng đợi ban đầu
+            Console.WriteLine(
+                $"[SignalR] DoctorId={selectedDoctorId}, " +
+                $"State={queueConnection.State}");
+
+            await InvokeAsync(StateHasChanged);
+
+            // Lấy trạng thái ban đầu từ Appointment.API
             var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
 
             queueInfo = await client.GetFromJsonAsync<QueueStatusResult>(
                 $"queues/{selectedDoctorId}");
+
+            await InvokeAsync(StateHasChanged);
         }
         catch (Exception ex)
         {
             queueConnectionStatus = $"Lỗi kết nối: {ex.Message}";
+
+            Console.WriteLine(
+                $"[SignalR ERROR] {ex}");
+
+            await InvokeAsync(StateHasChanged);
         }
     }
 
@@ -494,7 +538,6 @@
         }
     }
 
-    // DTO hàng đợi
     private sealed class QueueStatusResult
     {
         public int DoctorId { get; set; }
@@ -503,7 +546,6 @@
         public string Status { get; set; } = "";
     }
 
-    // DTO bác sĩ
     private sealed class Doctor
     {
         public int Id { get; set; }
@@ -511,7 +553,6 @@
         public string Specialty { get; set; } = "";
     }
 
-    // DTO khung giờ
     private sealed class DoctorSlot
     {
         public int Id { get; set; }
@@ -523,7 +564,6 @@
         public int BookedCount { get; set; }
     }
 
-    // DTO tạo lịch khám
     private sealed class CreateAppointmentRequest
     {
         public string PatientName { get; set; } = "";
@@ -532,7 +572,6 @@
         public int SlotId { get; set; }
     }
 
-    // DTO kết quả lịch khám
     private sealed class AppointmentResult
     {
         public int Id { get; set; }
