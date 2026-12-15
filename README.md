@@ -1,5 +1,5 @@
 
-# HỆ THỐNG ĐẶT LỊCH KHÁM VÀ QUẢN LÝ HÀNG ĐỢI (ClinicQueueSystem)
+# HỆ THỐNG ĐẶT LỊCH KHÁM VÀ HÀNG ĐỢI (ClinicQueueSystem)
 
 ## 1. Giới thiệu đề tài
 
