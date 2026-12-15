@@ -1,4 +1,4 @@
-# ClinicQueueSystem
+
 # HỆ THỐNG ĐẶT LỊCH KHÁM VÀ QUẢN LÝ HÀNG ĐỢI (ClinicQueueSystem)
 
 ## 1. Giới thiệu đề tài
