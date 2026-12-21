@@ -1,30 +1,104 @@
-﻿<div class="top-row ps-3 navbar navbar-dark">
+﻿@implements IDisposable
+@inject AuthSession AuthSession
+@inject AuthService AuthService
+@inject NavigationManager Navigation
+
+<div class="top-row ps-3 navbar navbar-dark">
     <div class="container-fluid">
-        <a class="navbar-brand" href="">Patient.Client</a>
+        <a class="navbar-brand" href="">ClinicQueueSystem</a>
     </div>
 </div>
 
-<input type="checkbox" title="Navigation menu" class="navbar-toggler" />
+<input type="checkbox"
+       title="Navigation menu"
+       class="navbar-toggler" />
 
-<div class="nav-scrollable" onclick="document.querySelector('.navbar-toggler').click()">
+<div class="nav-scrollable"
+     onclick="document.querySelector('.navbar-toggler').click()">
     <nav class="nav flex-column">
+
         <div class="nav-item px-3">
-            <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
-                <span class="bi bi-house-door-fill-nav-menu" aria-hidden="true"></span> Home
+            <NavLink class="nav-link"
+                     href=""
+                     Match="NavLinkMatch.All">
+                <span class="bi bi-house-door-fill-nav-menu"></span>
+                Trang chủ
             </NavLink>
         </div>
 
-        <div class="nav-item px-3">
-            <NavLink class="nav-link" href="counter">
-                <span class="bi bi-plus-square-fill-nav-menu" aria-hidden="true"></span> Counter
-            </NavLink>
-        </div>
+        @if (AuthSession.IsAuthenticated)
+        {
+            <div class="nav-item px-3">
+                <span class="nav-link">
+                    Xin chào, @AuthSession.FullName
+                </span>
+            </div>
 
-        <div class="nav-item px-3">
-            <NavLink class="nav-link" href="weather">
-                <span class="bi bi-list-nested-nav-menu" aria-hidden="true"></span> Weather
-            </NavLink>
-        </div>
+            @if (AuthSession.HasRole("Patient"))
+            {
+                <div class="nav-item px-3">
+                    <span class="nav-link">Vai trò: Bệnh nhân</span>
+                </div>
+            }
+
+            @if (AuthSession.HasRole("Staff"))
+            {
+                <div class="nav-item px-3">
+                    <span class="nav-link">Vai trò: Nhân viên</span>
+                </div>
+            }
+
+            @if (AuthSession.HasRole("Admin"))
+            {
+                <div class="nav-item px-3">
+                    <span class="nav-link">Vai trò: Quản trị viên</span>
+                </div>
+            }
+
+            <div class="nav-item px-3">
+                <button class="btn btn-outline-danger w-100"
+                        @onclick="Logout">
+                    Đăng xuất
+                </button>
+            </div>
+        }
+        else
+        {
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="login">
+                    Đăng nhập
+                </NavLink>
+            </div>
+
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="register">
+                    Đăng ký
+                </NavLink>
+            </div>
+        }
+
     </nav>
 </div>
 
+@code {
+    protected override void OnInitialized()
+    {
+        AuthSession.OnChange += RefreshUI;
+    }
+
+    private void RefreshUI()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void Logout()
+    {
+        AuthService.Logout();
+        Navigation.NavigateTo("/login");
+    }
+
+    public void Dispose()
+    {
+        AuthSession.OnChange -= RefreshUI;
+    }
+}

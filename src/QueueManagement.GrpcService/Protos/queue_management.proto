@@ -1,0 +1,24 @@
+
+syntax = "proto3";
+
+option csharp_namespace = "QueueManagement.GrpcService";
+
+package queuemanagement;
+
+service QueueManagement {
+  rpc GetQueueStatus (QueueStatusRequest)
+      returns (QueueStatusResponse);
+}
+
+message QueueStatusRequest {
+  int32 doctor_id = 1;
+  string appointment_date = 2;
+}
+
+message QueueStatusResponse {
+  int32 doctor_id = 1;
+  string appointment_date = 2;
+  int32 current_serving_number = 3;
+  int32 waiting_count = 4;
+  string status = 5;
+}

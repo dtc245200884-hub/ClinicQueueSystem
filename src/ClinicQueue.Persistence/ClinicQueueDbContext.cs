@@ -1,10 +1,14 @@
 
 using ClinicQueue.Persistence.Entities;
+using ClinicQueue.Persistence.Identity;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace ClinicQueue.Persistence;
 
-public class ClinicQueueDbContext : DbContext
+public class ClinicQueueDbContext
+    : IdentityDbContext<ApplicationUser, IdentityRole, string>
 {
     public ClinicQueueDbContext(
         DbContextOptions<ClinicQueueDbContext> options)
@@ -38,6 +42,13 @@ public class ClinicQueueDbContext : DbContext
 
             entity.HasIndex(p => new { p.FullName, p.Phone })
                 .IsUnique();
+            entity.HasIndex(p => p.UserId)
+    .IsUnique();
+
+entity.HasOne<ApplicationUser>()
+    .WithOne()
+    .HasForeignKey<Patient>(p => p.UserId)
+    .OnDelete(DeleteBehavior.SetNull);
         });
 
         // Specialty
@@ -180,12 +191,11 @@ public class AppointmentRecord
 {
     public int Id { get; set; }
 
-    // Giữ tạm hai trường cũ trong giai đoạn chuyển đổi dữ liệu.
+    // Giữ thông tin cũ trong giai đoạn chuyển đổi.
     public string PatientName { get; set; } = "";
 
     public string Phone { get; set; } = "";
 
-    // Nullable trong giai đoạn chuyển dữ liệu.
     public int? PatientId { get; set; }
 
     public int DoctorId { get; set; }

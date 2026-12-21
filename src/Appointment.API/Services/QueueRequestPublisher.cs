@@ -23,11 +23,14 @@ public class QueueRequestPublisher(IConfiguration configuration)
         var factory = new ConnectionFactory
         {
             HostName = configuration["RABBITMQ_HOST"] ?? "127.0.0.1",
+
             Port = int.TryParse(
-                configuration["RABBITMQ_PORT"], out var port)
+                configuration["RABBITMQ_PORT"],
+                out var port)
                 ? port
                 : 5672,
-            UserName = configuration["RABBITMQ_USER"] ?? "clinicqueue",
+
+            UserName = configuration["RABBITMQ_USER"] ?? "rabbitlab",
             Password = password
         };
 

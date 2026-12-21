@@ -1,0 +1,138 @@
+@page "/register"
+@rendermode InteractiveServer
+@inject AuthService AuthService
+@inject NavigationManager Navigation
+
+<PageTitle>Đăng ký</PageTitle>
+
+<div class="container mt-5" style="max-width: 450px;">
+    <h3 class="mb-4 text-center">Đăng ký bệnh nhân</h3>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="alert @(isError ? "alert-danger" : "alert-success")">
+            @message
+        </div>
+    }
+
+    <div class="mb-3">
+        <label class="form-label">Họ và tên</label>
+        <input class="form-control"
+               @bind="fullName"
+               placeholder="Nhập họ và tên" />
+    </div>
+
+    <div class="mb-3">
+        <label class="form-label">Email</label>
+        <input class="form-control"
+               type="email"
+               @bind="email"
+               autocomplete="email"
+               placeholder="Nhập email" />
+    </div>
+
+    <div class="mb-3">
+        <label class="form-label">Số điện thoại</label>
+        <input class="form-control"
+               type="tel"
+               @bind="phone"
+               placeholder="Nhập số điện thoại" />
+    </div>
+
+    <div class="mb-3">
+        <label class="form-label">Mật khẩu</label>
+        <input class="form-control"
+               type="password"
+               @bind="password"
+               autocomplete="new-password"
+               placeholder="Tối thiểu 8 ký tự" />
+    </div>
+
+    <div class="mb-3">
+        <label class="form-label">Xác nhận mật khẩu</label>
+        <input class="form-control"
+               type="password"
+               @bind="confirmPassword"
+               autocomplete="new-password"
+               placeholder="Nhập lại mật khẩu" />
+    </div>
+
+    <button class="btn btn-primary w-100"
+            @onclick="RegisterAsync"
+            disabled="@isLoading">
+        @(isLoading ? "Đang đăng ký..." : "Đăng ký")
+    </button>
+
+    <div class="text-center mt-3">
+        Đã có tài khoản?
+        <a href="/login">Đăng nhập</a>
+    </div>
+</div>
+
+@code {
+    private string fullName = "";
+    private string email = "";
+    private string phone = "";
+    private string password = "";
+    private string confirmPassword = "";
+    private string message = "";
+    private bool isError;
+    private bool isLoading;
+
+    private async Task RegisterAsync()
+    {
+        if (isLoading)
+            return;
+
+        if (string.IsNullOrWhiteSpace(fullName) ||
+            string.IsNullOrWhiteSpace(email) ||
+            string.IsNullOrWhiteSpace(phone) ||
+            string.IsNullOrWhiteSpace(password))
+        {
+            message = "Vui lòng nhập đầy đủ thông tin.";
+            isError = true;
+            return;
+        }
+
+        if (password != confirmPassword)
+        {
+            message = "Mật khẩu xác nhận không khớp.";
+            isError = true;
+            return;
+        }
+
+        isLoading = true;
+        message = "";
+
+        try
+        {
+            var result = await AuthService.RegisterAsync(
+                fullName.Trim(),
+                email.Trim(),
+                phone.Trim(),
+                password);
+
+            message = result.Message;
+            isError = !result.Succeeded;
+
+            if (result.Succeeded)
+            {
+                Navigation.NavigateTo("/login");
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            message = $"Không thể kết nối API: {ex.Message}";
+            isError = true;
+        }
+        catch (Exception)
+        {
+            message = "Đã xảy ra lỗi khi đăng ký.";
+            isError = true;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+}

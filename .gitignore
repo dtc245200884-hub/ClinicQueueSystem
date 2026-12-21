@@ -6,3 +6,8 @@
 # Local database backups
 backups/
 docker-compose.yml.backup
+# Local backup and patch files
+clinicqueue-before-*.dump
+clinicqueue-before-*.patch
+**/*.backup
+**/*.bak

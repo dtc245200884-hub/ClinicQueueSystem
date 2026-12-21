@@ -4,6 +4,7 @@
 @implements IAsyncDisposable
 @using Microsoft.AspNetCore.SignalR.Client
 @using System.Net.Http.Json
+@using System.Globalization
 @inject IHttpClientFactory HttpClientFactory
 
 <PageTitle>ClinicQueue - Đặt lịch khám</PageTitle>
@@ -31,6 +32,7 @@
                     value="@selectedDoctorId"
                     @onchange="OnDoctorChanged">
                 <option value="0">-- Chọn bác sĩ --</option>
+
                 @foreach (var doctor in doctors)
                 {
                     <option value="@doctor.Id">
@@ -43,7 +45,26 @@
         @if (selectedDoctorId > 0)
         {
             <div class="card p-3 mb-4">
+                <h4>Chọn ngày khám</h4>
+
+                <input type="date"
+                       class="form-control"
+                       value="@selectedDate"
+                       min="@GetVietnamTodayString()"
+                       @onchange="OnAppointmentDateChanged" />
+
+                <small class="text-muted mt-2">
+                    Có thể đặt lịch hôm nay hoặc các ngày trong tương lai.
+                </small>
+            </div>
+
+            <div class="card p-3 mb-4">
                 <h4>Trạng thái hàng đợi</h4>
+
+                <p>
+                    Ngày khám:
+                    <strong>@selectedDate</strong>
+                </p>
 
                 <p>
                     Kết nối SignalR:
@@ -107,7 +128,7 @@
                             </p>
 
                             <small>
-                                Còn @(slot.Capacity - slot.BookedCount) chỗ
+                                Còn @(Math.Max(0, slot.Capacity - slot.BookedCount)) chỗ
                             </small>
                         </label>
                     }
@@ -134,7 +155,7 @@
 
             <button class="btn btn-primary"
                     @onclick="BookAppointment"
-                    disabled="@isBooking">
+                    disabled="@(isBooking || isLoadingSlots)">
                 @(isBooking ? "Đang xử lý..." : "Đặt lịch khám")
             </button>
 
@@ -171,6 +192,7 @@
     private QueueStatusResult? queueInfo;
 
     private int watchedDoctorId;
+    private string watchedDate = "";
 
     private List<Doctor> doctors = new();
     private List<DoctorSlot> slots = new();
@@ -178,6 +200,12 @@
     private int selectedDoctorId;
     private int selectedSlotId;
     private int appointmentId;
+
+    // Thông tin bác sĩ và ngày của lịch khám đang hiển thị.
+    private int bookedDoctorId;
+    private string bookedDate = "";
+
+    private string selectedDate = "";
 
     private AppointmentResult? bookedAppointment;
 
@@ -194,8 +222,45 @@
     private string? slotError;
     private string? bookingMessage;
 
+    private static TimeZoneInfo GetVietnamTimeZone()
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(
+                "Asia/Ho_Chi_Minh");
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(
+                "SE Asia Standard Time");
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(
+                "SE Asia Standard Time");
+        }
+    }
+
+    private static DateOnly GetVietnamToday()
+    {
+        var vietnamTime = TimeZoneInfo.ConvertTime(
+            DateTimeOffset.UtcNow,
+            GetVietnamTimeZone());
+
+        return DateOnly.FromDateTime(vietnamTime.DateTime);
+    }
+
+    private static string GetVietnamTodayString()
+    {
+        return GetVietnamToday().ToString(
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture);
+    }
+
     protected override async Task OnInitializedAsync()
     {
+        selectedDate = GetVietnamTodayString();
+
         try
         {
             var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
@@ -218,25 +283,18 @@
         if (!int.TryParse(e.Value?.ToString(), out var doctorId)
             || doctorId <= 0)
         {
-            if (queueConnection != null &&
-                queueConnection.State == HubConnectionState.Connected &&
-                watchedDoctorId > 0)
-            {
-                await queueConnection.InvokeAsync(
-                    "StopWatchingQueue", watchedDoctorId);
-            }
+            await StopWatchingCurrentQueueAsync();
 
             selectedDoctorId = 0;
             selectedSlotId = 0;
-            watchedDoctorId = 0;
 
             slots.Clear();
             queueInfo = null;
 
-            if (queueConnection?.State == HubConnectionState.Connected)
-                queueConnectionStatus = "Đã kết nối - Chưa chọn bác sĩ";
-            else
-                queueConnectionStatus = "Chưa kết nối";
+            queueConnectionStatus =
+                queueConnection?.State == HubConnectionState.Connected
+                ? "Đã kết nối - Chưa chọn bác sĩ"
+                : "Chưa kết nối";
 
             return;
         }
@@ -249,8 +307,47 @@
         await WatchSelectedDoctorQueueAsync();
     }
 
+    private async Task OnAppointmentDateChanged(ChangeEventArgs e)
+    {
+        var newDate = e.Value?.ToString();
+
+        if (!DateOnly.TryParseExact(
+                newDate,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var parsedDate))
+        {
+            slotError = "Ngày khám không hợp lệ.";
+            return;
+        }
+
+        if (parsedDate < GetVietnamToday())
+        {
+            slotError = "Không thể chọn ngày khám trong quá khứ.";
+            return;
+        }
+
+        selectedDate = parsedDate.ToString(
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture);
+
+        selectedSlotId = 0;
+        queueInfo = null;
+        slotError = null;
+
+        if (selectedDoctorId > 0)
+        {
+            await LoadSlots();
+            await WatchSelectedDoctorQueueAsync();
+        }
+    }
+
     private async Task LoadSlots()
     {
+        if (selectedDoctorId <= 0)
+            return;
+
         isLoadingSlots = true;
         slotError = null;
         slots.Clear();
@@ -259,9 +356,11 @@
         {
             var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
 
-            slots = await client.GetFromJsonAsync<List<DoctorSlot>>(
-                $"doctors/{selectedDoctorId}/slots")
-                ?? new List<DoctorSlot>();
+            var url =
+                $"doctors/{selectedDoctorId}/slots?date={selectedDate}";
+
+            slots = await client.GetFromJsonAsync<List<DoctorSlot>>(url)
+                    ?? new List<DoctorSlot>();
         }
         catch (Exception ex)
         {
@@ -273,8 +372,35 @@
         }
     }
 
+    private async Task StopWatchingCurrentQueueAsync()
+    {
+        if (queueConnection?.State == HubConnectionState.Connected
+            && watchedDoctorId > 0
+            && !string.IsNullOrWhiteSpace(watchedDate))
+        {
+            try
+            {
+                await queueConnection.InvokeAsync(
+                    "StopWatchingQueue",
+                    watchedDoctorId,
+                    watchedDate);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(
+                    $"[SignalR STOP ERROR] {ex.Message}");
+            }
+        }
+
+        watchedDoctorId = 0;
+        watchedDate = "";
+    }
+
     private async Task WatchSelectedDoctorQueueAsync()
     {
+        if (selectedDoctorId <= 0 || string.IsNullOrWhiteSpace(selectedDate))
+            return;
+
         try
         {
             if (queueConnection == null)
@@ -284,70 +410,131 @@
                     .WithAutomaticReconnect()
                     .Build();
 
+                // Nhận sự kiện cập nhật hàng đợi và lịch khám.
                 queueConnection.On<QueueStatusResult>(
                     "QueueStatusChanged",
                     async status =>
                     {
                         Console.WriteLine(
                             $"[SignalR RECEIVED] DoctorId={status.DoctorId}, " +
+                            $"Date={status.Date}, " +
                             $"WaitingCount={status.WaitingCount}");
 
-                        if (status.DoctorId == selectedDoctorId)
+                        await InvokeAsync(async () =>
                         {
-                            queueInfo = status;
-                            await InvokeAsync(StateHasChanged);
-                        }
+                            // Cập nhật thông tin hàng đợi.
+                            if (status.DoctorId == selectedDoctorId
+                                && status.Date == selectedDate)
+                            {
+                                queueInfo = status;
+                            }
+
+                            // Kiểm tra sự kiện có thuộc lịch khám đang hiển thị không.
+                            var isBookedAppointment =
+                                status.DoctorId == bookedDoctorId
+                                && status.Date == bookedDate
+                                && appointmentId > 0;
+
+                            if (isBookedAppointment)
+                            {
+                                try
+                                {
+                                    var client =
+                                        HttpClientFactory.CreateClient(
+                                            "ClinicQueueAPI");
+
+                                    var appointment =
+                                        await client.GetFromJsonAsync<AppointmentResult>(
+                                            $"appointments/{appointmentId}");
+
+                                    if (appointment != null
+                                        && appointment.Id == appointmentId)
+                                    {
+                                        bookedAppointment = appointment;
+
+                                        Console.WriteLine(
+                                            $"[APPOINTMENT UPDATED] " +
+                                            $"Id={appointment.Id}, " +
+                                            $"Status={appointment.Status}");
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    Console.WriteLine(
+                                        $"[APPOINTMENT REFRESH ERROR] {ex.Message}");
+                                }
+                            }
+
+                            StateHasChanged();
+                        });
                     });
 
                 queueConnection.Reconnecting += error =>
-                {
-                    queueConnectionStatus = "Đang kết nối lại...";
-                    return InvokeAsync(StateHasChanged);
-                };
+                    InvokeAsync(() =>
+                    {
+                        queueConnectionStatus = "Đang kết nối lại...";
+                        StateHasChanged();
+                    });
 
                 queueConnection.Reconnected += async connectionId =>
                 {
                     try
                     {
-                        if (selectedDoctorId > 0)
+                        if (selectedDoctorId > 0
+                            && !string.IsNullOrWhiteSpace(selectedDate))
                         {
                             await queueConnection.InvokeAsync(
-                                "WatchQueue", selectedDoctorId);
+                                "WatchQueue",
+                                selectedDoctorId,
+                                selectedDate);
 
                             watchedDoctorId = selectedDoctorId;
+                            watchedDate = selectedDate;
                         }
 
-                        queueConnectionStatus = "Đã kết nối";
+                        await InvokeAsync(() =>
+                        {
+                            queueConnectionStatus = "Đã kết nối";
+                            StateHasChanged();
+                        });
 
                         Console.WriteLine(
                             "[SignalR] Đã kết nối lại thành công.");
-
-                        await InvokeAsync(StateHasChanged);
                     }
                     catch (Exception ex)
                     {
-                        queueConnectionStatus =
-                            $"Lỗi kết nối lại: {ex.Message}";
+                        await InvokeAsync(() =>
+                        {
+                            queueConnectionStatus =
+                                $"Lỗi kết nối lại: {ex.Message}";
 
-                        await InvokeAsync(StateHasChanged);
+                            StateHasChanged();
+                        });
                     }
                 };
 
                 queueConnection.Closed += error =>
-                {
-                    queueConnectionStatus = "Đã ngắt kết nối";
+                    InvokeAsync(() =>
+                    {
+                        watchedDoctorId = 0;
+                        watchedDate = "";
 
-                    Console.WriteLine(
-                        $"[SignalR CLOSED] {error?.Message}");
+                        queueConnectionStatus = "Đã ngắt kết nối";
 
-                    return InvokeAsync(StateHasChanged);
-                };
+                        Console.WriteLine(
+                            $"[SignalR CLOSED] {error?.Message}");
+
+                        StateHasChanged();
+                    });
             }
 
             if (queueConnection.State == HubConnectionState.Disconnected)
             {
-                queueConnectionStatus = "Đang kết nối...";
-                await InvokeAsync(StateHasChanged);
+                await InvokeAsync(() =>
+                {
+                    queueConnectionStatus = "Đang kết nối...";
+                    StateHasChanged();
+                });
 
                 await queueConnection.StartAsync();
 
@@ -357,58 +544,99 @@
 
             if (queueConnection.State != HubConnectionState.Connected)
             {
-                queueConnectionStatus =
-                    $"Trạng thái kết nối: {queueConnection.State}";
+                await InvokeAsync(() =>
+                {
+                    queueConnectionStatus =
+                        $"Trạng thái kết nối: {queueConnection.State}";
 
-                await InvokeAsync(StateHasChanged);
+                    StateHasChanged();
+                });
+
                 return;
             }
 
-            if (watchedDoctorId > 0 &&
-                watchedDoctorId != selectedDoctorId)
+            // Ngừng theo dõi nhóm bác sĩ/ngày cũ.
+            if (watchedDoctorId > 0
+                && (watchedDoctorId != selectedDoctorId
+                    || watchedDate != selectedDate))
             {
-                await queueConnection.InvokeAsync(
-                    "StopWatchingQueue", watchedDoctorId);
+                await StopWatchingCurrentQueueAsync();
             }
 
-            await queueConnection.InvokeAsync(
-                "WatchQueue", selectedDoctorId);
+            // Chỉ đăng ký nếu chưa theo dõi đúng nhóm.
+            if (watchedDoctorId != selectedDoctorId
+                || watchedDate != selectedDate)
+            {
+                await queueConnection.InvokeAsync(
+                    "WatchQueue",
+                    selectedDoctorId,
+                    selectedDate);
 
-            watchedDoctorId = selectedDoctorId;
+                watchedDoctorId = selectedDoctorId;
+                watchedDate = selectedDate;
+            }
 
-            queueConnectionStatus =
-                queueConnection.State == HubConnectionState.Connected
-                ? "Đã kết nối"
-                : $"Trạng thái: {queueConnection.State}";
+            await InvokeAsync(() =>
+            {
+                queueConnectionStatus = "Đã kết nối";
+                StateHasChanged();
+            });
 
             Console.WriteLine(
                 $"[SignalR] DoctorId={selectedDoctorId}, " +
+                $"Date={selectedDate}, " +
                 $"State={queueConnection.State}");
 
-            await InvokeAsync(StateHasChanged);
-
-            // Lấy trạng thái ban đầu từ Appointment.API
+            // Lấy trạng thái hàng đợi ban đầu.
             var client = HttpClientFactory.CreateClient("ClinicQueueAPI");
 
-            queueInfo = await client.GetFromJsonAsync<QueueStatusResult>(
-                $"queues/{selectedDoctorId}");
+            var result = await client.GetFromJsonAsync<QueueStatusResult>(
+                $"queues/{selectedDoctorId}?date={selectedDate}");
 
-            await InvokeAsync(StateHasChanged);
+            await InvokeAsync(() =>
+            {
+                if (result != null
+                    && result.DoctorId == selectedDoctorId
+                    && result.Date == selectedDate)
+                {
+                    queueInfo = result;
+                }
+                else
+                {
+                    queueInfo = null;
+                }
+
+                queueConnectionStatus =
+                    queueConnection.State == HubConnectionState.Connected
+                    ? "Đã kết nối"
+                    : "Đã ngắt kết nối";
+
+                StateHasChanged();
+            });
         }
         catch (Exception ex)
         {
-            queueConnectionStatus = $"Lỗi kết nối: {ex.Message}";
-
             Console.WriteLine(
                 $"[SignalR ERROR] {ex}");
 
-            await InvokeAsync(StateHasChanged);
+            await InvokeAsync(() =>
+            {
+                queueConnectionStatus = $"Lỗi kết nối: {ex.Message}";
+                StateHasChanged();
+            });
         }
     }
 
     private async Task BookAppointment()
     {
         bookingMessage = null;
+
+        if (selectedDoctorId <= 0)
+        {
+            bookingMessage = "Vui lòng chọn bác sĩ.";
+            bookingSuccess = false;
+            return;
+        }
 
         if (string.IsNullOrWhiteSpace(patientName)
             || string.IsNullOrWhiteSpace(phone))
@@ -425,6 +653,19 @@
             return;
         }
 
+        if (!DateOnly.TryParseExact(
+                selectedDate,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var appointmentDate)
+            || appointmentDate < GetVietnamToday())
+        {
+            bookingMessage = "Ngày khám không hợp lệ hoặc đã ở trong quá khứ.";
+            bookingSuccess = false;
+            return;
+        }
+
         isBooking = true;
 
         try
@@ -436,11 +677,13 @@
                 PatientName = patientName,
                 Phone = phone,
                 DoctorId = selectedDoctorId,
-                SlotId = selectedSlotId
+                SlotId = selectedSlotId,
+                AppointmentDate = selectedDate
             };
 
             var response = await client.PostAsJsonAsync(
-                "appointments", request);
+                "appointments",
+                request);
 
             if (response.IsSuccessStatusCode)
             {
@@ -450,6 +693,10 @@
                 if (result != null)
                 {
                     appointmentId = result.Id;
+
+                    // Lưu thông tin để đối chiếu sự kiện SignalR.
+                    bookedDoctorId = selectedDoctorId;
+                    bookedDate = selectedDate;
 
                     bookedAppointment = new AppointmentResult
                     {
@@ -471,10 +718,14 @@
             }
             else
             {
+                var errorContent =
+                    await response.Content.ReadAsStringAsync();
+
                 bookingSuccess = false;
 
                 bookingMessage =
-                    $"Đặt lịch thất bại. Mã lỗi: {(int)response.StatusCode}";
+                    $"Đặt lịch thất bại. Mã lỗi: {(int)response.StatusCode}. " +
+                    $"{errorContent}";
             }
         }
         catch (Exception ex)
@@ -504,7 +755,10 @@
 
             if (response.IsSuccessStatusCode)
             {
-                bookedAppointment!.Status = "Cancelled";
+                if (bookedAppointment != null)
+                {
+                    bookedAppointment.Status = "Cancelled";
+                }
 
                 bookingMessage = "Hủy lịch khám thành công.";
                 bookingSuccess = true;
@@ -534,6 +788,24 @@
     {
         if (queueConnection != null)
         {
+            try
+            {
+                if (queueConnection.State == HubConnectionState.Connected
+                    && watchedDoctorId > 0
+                    && !string.IsNullOrWhiteSpace(watchedDate))
+                {
+                    await queueConnection.InvokeAsync(
+                        "StopWatchingQueue",
+                        watchedDoctorId,
+                        watchedDate);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(
+                    $"[SIGNALR DISPOSE ERROR] {ex.Message}");
+            }
+
             await queueConnection.DisposeAsync();
         }
     }
@@ -541,6 +813,7 @@
     private sealed class QueueStatusResult
     {
         public int DoctorId { get; set; }
+        public string Date { get; set; } = "";
         public int CurrentServingNumber { get; set; }
         public int WaitingCount { get; set; }
         public string Status { get; set; } = "";
@@ -570,6 +843,7 @@
         public string Phone { get; set; } = "";
         public int DoctorId { get; set; }
         public int SlotId { get; set; }
+        public string AppointmentDate { get; set; } = "";
     }
 
     private sealed class AppointmentResult

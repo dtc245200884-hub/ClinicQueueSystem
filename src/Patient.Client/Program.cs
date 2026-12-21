@@ -1,10 +1,16 @@
 using Patient.Client.Components;
+using Patient.Client.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+
 builder.Services.AddHttpClient("ClinicQueueAPI", client =>
 {
     client.BaseAddress = new Uri("http://localhost:5212/");
 });
+
+builder.Services.AddScoped<AuthSession>();
+builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<ClinicQueueApiClient>();
 
 // Add services to the container.
 builder.Services.AddRazorComponents()

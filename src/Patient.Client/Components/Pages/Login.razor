@@ -1,0 +1,101 @@
+@page "/login"
+@rendermode InteractiveServer
+@inject AuthService AuthService
+@inject AuthSession AuthSession
+@inject NavigationManager Navigation
+
+<PageTitle>Đăng nhập</PageTitle>
+
+<div class="container mt-5" style="max-width: 450px;">
+    <h3 class="mb-4 text-center">Đăng nhập hệ thống</h3>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="alert @(isError ? "alert-danger" : "alert-success")">
+            @message
+        </div>
+    }
+
+    <div class="mb-3">
+        <label class="form-label">Email</label>
+        <input class="form-control"
+               type="email"
+               @bind="email"
+               placeholder="Nhập email"
+               autocomplete="username" />
+    </div>
+
+    <div class="mb-3">
+        <label class="form-label">Mật khẩu</label>
+        <input class="form-control"
+               type="password"
+               @bind="password"
+               placeholder="Nhập mật khẩu"
+               autocomplete="current-password" />
+    </div>
+
+    <button class="btn btn-primary w-100"
+            @onclick="LoginAsync"
+            disabled="@isLoading">
+        @(isLoading ? "Đang đăng nhập..." : "Đăng nhập")
+    </button>
+
+    <div class="text-center mt-3">
+        Chưa có tài khoản?
+        <a href="/register">Đăng ký</a>
+    </div>
+</div>
+
+@code {
+    private string email = "";
+    private string password = "";
+    private string message = "";
+    private bool isError;
+    private bool isLoading;
+
+    private async Task LoginAsync()
+    {
+        if (isLoading)
+            return;
+
+        if (string.IsNullOrWhiteSpace(email) ||
+            string.IsNullOrWhiteSpace(password))
+        {
+            message = "Vui lòng nhập email và mật khẩu.";
+            isError = true;
+            return;
+        }
+
+        isLoading = true;
+        message = "";
+
+        try
+        {
+            var result = await AuthService.LoginAsync(
+                email.Trim(),
+                password);
+
+            message = result.Message;
+            isError = !result.Succeeded;
+
+            if (result.Succeeded)
+            {
+                Navigation.NavigateTo("/");
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            message = $"Không thể kết nối API: {ex.Message}";
+            isError = true;
+        }
+        catch (Exception)
+        {
+            message = "Đã xảy ra lỗi khi đăng nhập.";
+            isError = true;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+}
