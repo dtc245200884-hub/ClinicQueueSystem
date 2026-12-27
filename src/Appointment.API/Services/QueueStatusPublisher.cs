@@ -1,12 +1,14 @@
 
 using System.Text.Json;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 namespace Appointment.API.Services;
 
 public class QueueStatusPublisher(IConfiguration configuration)
 {
-    private const string QueueName = "queue-status-updated";
+    private const string EventExchange = "clinicqueue.events";
+    private const string RoutingKey = "queue.status.updated";
 
     public async Task PublishAsync(
         QueueStatusEvent queueStatus,
@@ -39,12 +41,16 @@ public class QueueStatusPublisher(IConfiguration configuration)
 
         await using var channel =
             await connection.CreateChannelAsync(
+                options: new CreateChannelOptions(
+                    publisherConfirmationsEnabled: true,
+                    publisherConfirmationTrackingEnabled: true),
                 cancellationToken: cancellationToken);
 
-        await channel.QueueDeclareAsync(
-            queue: QueueName,
+        // Khai báo Topic Exchange.
+        await channel.ExchangeDeclareAsync(
+            exchange: EventExchange,
+            type: ExchangeType.Topic,
             durable: true,
-            exclusive: false,
             autoDelete: false,
             arguments: null,
             cancellationToken: cancellationToken);
@@ -57,13 +63,29 @@ public class QueueStatusPublisher(IConfiguration configuration)
             DeliveryMode = DeliveryModes.Persistent
         };
 
-        await channel.BasicPublishAsync(
-            exchange: "",
-            routingKey: QueueName,
-            mandatory: false,
-            basicProperties: properties,
-            body: body,
-            cancellationToken: cancellationToken);
+        // Phát sự kiện qua Topic Exchange.
+        try
+        {
+            await channel.BasicPublishAsync(
+                exchange: EventExchange,
+                routingKey: RoutingKey,
+                mandatory: true,
+                basicProperties: properties,
+                body: body,
+                cancellationToken: cancellationToken);
+        }
+        catch (PublishException ex) when (ex.IsReturn)
+        {
+            throw new InvalidOperationException(
+                $"RabbitMQ did not route the queue status event to exchange '{EventExchange}' with routing key '{RoutingKey}'.",
+                ex);
+        }
+        catch (PublishException ex)
+        {
+            throw new InvalidOperationException(
+                $"RabbitMQ negatively acknowledged the queue status event for routing key '{RoutingKey}'.",
+                ex);
+        }
     }
 }
 

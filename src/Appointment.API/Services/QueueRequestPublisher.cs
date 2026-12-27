@@ -1,6 +1,7 @@
 
 using System.Text.Json;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 namespace Appointment.API.Services;
 
@@ -39,6 +40,9 @@ public class QueueRequestPublisher(IConfiguration configuration)
 
         await using var channel =
             await connection.CreateChannelAsync(
+                options: new CreateChannelOptions(
+                    publisherConfirmationsEnabled: true,
+                    publisherConfirmationTrackingEnabled: true),
                 cancellationToken: cancellationToken);
 
         await channel.QueueDeclareAsync(
@@ -59,13 +63,28 @@ public class QueueRequestPublisher(IConfiguration configuration)
             DeliveryMode = DeliveryModes.Persistent
         };
 
-        await channel.BasicPublishAsync(
-            exchange: "",
-            routingKey: QueueName,
-            mandatory: false,
-            basicProperties: properties,
-            body: body,
-            cancellationToken: cancellationToken);
+        try
+        {
+            await channel.BasicPublishAsync(
+                exchange: "",
+                routingKey: QueueName,
+                mandatory: true,
+                basicProperties: properties,
+                body: body,
+                cancellationToken: cancellationToken);
+        }
+        catch (PublishException ex) when (ex.IsReturn)
+        {
+            throw new InvalidOperationException(
+                $"RabbitMQ did not route the queue number request to queue '{QueueName}'.",
+                ex);
+        }
+        catch (PublishException ex)
+        {
+            throw new InvalidOperationException(
+                $"RabbitMQ negatively acknowledged the queue number request for queue '{QueueName}'.",
+                ex);
+        }
     }
 }
 

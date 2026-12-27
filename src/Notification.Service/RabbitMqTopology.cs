@@ -1,10 +1,12 @@
-
 using RabbitMQ.Client;
 
 namespace Notification.Service;
 
 public static class RabbitMqTopology
 {
+    public const string EventExchange = "clinicqueue.events";
+    public const string QueueStatusRoutingKey = "queue.status.updated";
+
     public const string QueueName = "queue-status-updated";
     public const string RetryQueue = "queue-status-updated.retry";
     public const string Dlq = "queue-status-updated.dlq";
@@ -16,12 +18,29 @@ public static class RabbitMqTopology
         IChannel channel,
         CancellationToken cancellationToken)
     {
-        // Queue chính đang tồn tại.
+        // Khai báo Topic Exchange.
+        await channel.ExchangeDeclareAsync(
+            exchange: EventExchange,
+            type: ExchangeType.Topic,
+            durable: true,
+            autoDelete: false,
+            arguments: null,
+            cancellationToken: cancellationToken);
+
+        // Queue nhận sự kiện.
         await channel.QueueDeclareAsync(
             queue: QueueName,
             durable: true,
             exclusive: false,
             autoDelete: false,
+            arguments: null,
+            cancellationToken: cancellationToken);
+
+        // Bind queue vào Topic Exchange.
+        await channel.QueueBindAsync(
+            queue: QueueName,
+            exchange: EventExchange,
+            routingKey: QueueStatusRoutingKey,
             arguments: null,
             cancellationToken: cancellationToken);
 
@@ -34,7 +53,7 @@ public static class RabbitMqTopology
             arguments: null,
             cancellationToken: cancellationToken);
 
-        // Retry queue: hết TTL thì quay lại queue chính.
+        // Retry Queue.
         var retryArguments = new Dictionary<string, object?>
         {
             ["x-queue-type"] = "classic",

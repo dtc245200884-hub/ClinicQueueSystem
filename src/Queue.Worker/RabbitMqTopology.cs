@@ -1,4 +1,3 @@
-
 using RabbitMQ.Client;
 
 namespace Queue.Worker;
@@ -9,6 +8,9 @@ public static class RabbitMqTopology
     public const string RequestRetryQueue = "queue-number-requests.retry";
     public const string RequestDlq = "queue-number-requests.dlq";
 
+    public const string EventExchange = "clinicqueue.events";
+    public const string QueueStatusRoutingKey = "queue.status.updated";
+
     public const int RetryDelayMilliseconds = 5000;
     public const int MaxRetries = 3;
 
@@ -16,7 +18,7 @@ public static class RabbitMqTopology
         IChannel channel,
         CancellationToken cancellationToken)
     {
-        // Queue chính: khai báo tương thích với queue đang tồn tại.
+        // Queue xử lý yêu cầu cấp số.
         await channel.QueueDeclareAsync(
             queue: RequestQueue,
             durable: true,
@@ -25,7 +27,7 @@ public static class RabbitMqTopology
             arguments: null,
             cancellationToken: cancellationToken);
 
-        // Dead Letter Queue.
+        // Dead Letter Queue của yêu cầu cấp số.
         await channel.QueueDeclareAsync(
             queue: RequestDlq,
             durable: true,
@@ -34,7 +36,7 @@ public static class RabbitMqTopology
             arguments: null,
             cancellationToken: cancellationToken);
 
-        // Retry Queue: hết TTL sẽ quay lại queue chính.
+        // Retry Queue của yêu cầu cấp số.
         var retryArguments = new Dictionary<string, object?>
         {
             ["x-queue-type"] = "classic",
@@ -49,6 +51,15 @@ public static class RabbitMqTopology
             exclusive: false,
             autoDelete: false,
             arguments: retryArguments,
+            cancellationToken: cancellationToken);
+
+        // Topic Exchange phát sự kiện hệ thống.
+        await channel.ExchangeDeclareAsync(
+            exchange: EventExchange,
+            type: ExchangeType.Topic,
+            durable: true,
+            autoDelete: false,
+            arguments: null,
             cancellationToken: cancellationToken);
     }
 }

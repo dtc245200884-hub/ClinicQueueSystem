@@ -12,7 +12,7 @@ public class Worker(
     IServiceScopeFactory scopeFactory,
     ILogger<Worker> logger) : BackgroundService
 {
-    private const string StatusQueue = "queue-status-updated";
+
     private const string RetryHeader = "x-retry-count";
 
     protected override async Task ExecuteAsync(
@@ -52,14 +52,6 @@ public class Worker(
 
         await RabbitMqTopology.DeclareAsync(
             consumerChannel, stoppingToken);
-
-        await consumerChannel.QueueDeclareAsync(
-            queue: StatusQueue,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            arguments: null,
-            cancellationToken: stoppingToken);
 
         await consumerChannel.BasicQosAsync(
             prefetchSize: 0,
@@ -354,8 +346,8 @@ public class Worker(
         };
 
         await publisherChannel.BasicPublishAsync(
-            exchange: "",
-            routingKey: StatusQueue,
+            exchange: RabbitMqTopology.EventExchange,
+            routingKey: RabbitMqTopology.QueueStatusRoutingKey,
             mandatory: true,
             basicProperties: properties,
             body: body,
