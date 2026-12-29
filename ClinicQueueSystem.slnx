@@ -7,4 +7,7 @@
     <Project Path="src/Queue.Worker/Queue.Worker.csproj" />
     <Project Path="src/QueueManagement.GrpcService/QueueManagement.GrpcService.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Grpc.TestClient/Grpc.TestClient.csproj" />
+  </Folder>
 </Solution>
