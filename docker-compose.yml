@@ -36,6 +36,95 @@ services:
       timeout: 5s
       retries: 5
 
+  appointment-api:
+    build:
+      context: .
+      dockerfile: docker/Appointment.API.Dockerfile
+    container_name: clinicqueue-appointment-api
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_URLS: http://+:5212
+      ConnectionStrings__ClinicQueueDb: ${CLINICQUEUE_DB_CONNECTION_STRING}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${CLINICQUEUE_RABBITMQ_USER}
+      RABBITMQ_PASSWORD: ${CLINICQUEUE_RABBITMQ_PASSWORD}
+      Jwt__Key: ${CLINICQUEUE_JWT_KEY}
+      Jwt__Issuer: ${CLINICQUEUE_JWT_ISSUER}
+      Jwt__Audience: ${CLINICQUEUE_JWT_AUDIENCE}
+      Grpc__QueueManagementAddress: http://queue-grpc:5234
+    ports:
+      - "5212:5212"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: docker/Notification.Service.Dockerfile
+    container_name: clinicqueue-notification-service
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_URLS: http://+:5220
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${CLINICQUEUE_RABBITMQ_USER}
+      RABBITMQ_PASSWORD: ${CLINICQUEUE_RABBITMQ_PASSWORD}
+    ports:
+      - "5220:5220"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  queue-worker:
+    build:
+      context: .
+      dockerfile: docker/Queue.Worker.Dockerfile
+    container_name: clinicqueue-queue-worker
+    restart: unless-stopped
+    environment:
+      ConnectionStrings__ClinicQueueDb: ${CLINICQUEUE_DB_CONNECTION_STRING}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${CLINICQUEUE_RABBITMQ_USER}
+      RABBITMQ_PASSWORD: ${CLINICQUEUE_RABBITMQ_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  queue-grpc:
+    build:
+      context: .
+      dockerfile: docker/QueueManagement.GrpcService.Dockerfile
+    container_name: clinicqueue-queue-grpc
+    restart: unless-stopped
+    environment:
+      ConnectionStrings__ClinicQueueDb: ${CLINICQUEUE_DB_CONNECTION_STRING}
+    ports:
+      - "5234:5234"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  patient-client:
+    build:
+      context: .
+      dockerfile: docker/Patient.Client.Dockerfile
+    container_name: clinicqueue-patient-client
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ApiBaseUrl: http://appointment-api:5212/
+    ports:
+      - "5103:8080"
+    depends_on:
+      - appointment-api
+
 volumes:
   clinicqueue_postgres_data:
   clinicqueue_rabbitmq_data:

@@ -3,9 +3,12 @@ using Patient.Client.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var apiBaseUrl = builder.Configuration["ApiBaseUrl"]
+    ?? "http://localhost:5212/";
+
 builder.Services.AddHttpClient("ClinicQueueAPI", client =>
 {
-    client.BaseAddress = new Uri("http://localhost:5212/");
+    client.BaseAddress = new Uri(apiBaseUrl);
 });
 
 builder.Services.AddScoped<AuthSession>();

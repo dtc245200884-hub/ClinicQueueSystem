@@ -25,7 +25,7 @@ builder.Services.AddGrpc();
 // HTTP/2 cho gRPC
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.ListenLocalhost(5234, listenOptions =>
+    options.ListenAnyIP(5234, listenOptions =>
     {
         listenOptions.Protocols = HttpProtocols.Http2;
     });

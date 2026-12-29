@@ -112,11 +112,14 @@ builder.Services
 builder.Services.AddAuthorization();
 
 // 4. GRPC CLIENT
+var grpcAddress = builder.Configuration["Grpc:QueueManagementAddress"]
+    ?? "http://localhost:5234";
+
 builder.Services.AddGrpcClient<
     global::QueueManagement.GrpcService.QueueManagement.QueueManagementClient>(
     options =>
     {
-        options.Address = new Uri("http://localhost:5234");
+        options.Address = new Uri(grpcAddress);
     });
 
 // 5. SIGNALR VÀ RABBITMQ
